@@ -16,10 +16,10 @@ runs:
       run: |
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
           /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
-        sudo fallocate -l 24G /swapfile
-        sudo chmod 600 /swapfile
-        sudo mkswap /swapfile
-        sudo swapon /swapfile
+        sudo fallocate -l 24G /mnt/swapfile2
+        sudo chmod 600 /mnt/swapfile2
+        sudo mkswap /mnt/swapfile2
+        sudo swapon /mnt/swapfile2
         sudo sysctl vm.swappiness=10
         free -h; df -h /
 
