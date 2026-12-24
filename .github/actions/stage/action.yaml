@@ -8,46 +8,76 @@ inputs:
     description: Previous stage number, empty for stage 0
     required: false
     default: ''
+  resume_run_id:
+    description: If set, download the previous artifact from this run id instead of the current run
+    required: false
+    default: ''
+  token:
+    description: Token for cross-run artifact download (required with resume_run_id)
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
     - name: Free disk and add swap
       shell: bash
       run: |
+        # Do not delete $AGENT_TOOLSDIRECTORY: later actions may need it,
+        # and the disk is ample without it (~80 GiB free in stage logs).
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-          /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          /usr/local/share/boost || true
+        sudo swapoff /mnt/swapfile2 2>/dev/null || true
+        sudo rm -f /mnt/swapfile2
         sudo fallocate -l 24G /mnt/swapfile2
         sudo chmod 600 /mnt/swapfile2
         sudo mkswap /mnt/swapfile2
         sudo swapon /mnt/swapfile2
         sudo sysctl vm.swappiness=10
-        free -h; df -h /
+        free -h; df -h / /mnt
 
     - name: Install Rust musl target
       shell: bash
       run: |
-        rustup toolchain install nightly-2026-08-15 --profile minimal
+        # antt/rust-toolchain.toml pins nightly-2026-08-15 and asks for
+        # clippy+rustfmt; install them now so cargo does not fetch them
+        # mid-build. Only the nightly toolchain needs the musl target:
+        # every cargo call runs in antt/ and picks the pinned toolchain.
+        rustup toolchain install nightly-2026-08-15 --profile minimal --no-self-update
+        rustup component add --toolchain nightly-2026-08-15 clippy rustfmt
         rustup target add --toolchain nightly-2026-08-15 x86_64-unknown-linux-musl
-        rustup target add x86_64-unknown-linux-musl
-        rustc --version; gcc --version | head -1
+        rustup target list --toolchain nightly-2026-08-15 --installed
+        gcc --version | head -1
 
-    - name: Download previous stage build tree
-      if: inputs.prev != ''
+    - name: Download previous stage build tree (this run)
+      if: inputs.prev != '' && inputs.resume_run_id == ''
       uses: actions/download-artifact@v4
       with:
         name: build-stage-${{ inputs.prev }}
         path: /tmp/prev
 
+    - name: Download previous stage build tree (resume run)
+      if: inputs.prev != '' && inputs.resume_run_id != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: build-stage-${{ inputs.prev }}
+        path: /tmp/prev
+        run-id: ${{ inputs.resume_run_id }}
+        github-token: ${{ inputs.token }}
+
     - name: Restore build tree
       if: inputs.prev != ''
       shell: bash
       run: |
+        test -f /tmp/prev/build.tar.zst
         mkdir -p rattle/build
         tar --zstd -xf /tmp/prev/build.tar.zst -C rattle
         du -sh rattle/build
+        df -h /
 
     - name: Run stage
       shell: bash
+      env:
+        CARGO_NET_RETRY: "5"
       run: bash .github/scripts/bootstrap-stage.sh ${{ inputs.stage }}
 
     - name: Pack build tree
@@ -61,4 +91,8 @@ runs:
         name: build-stage-${{ inputs.stage }}
         path: /tmp/build.tar.zst
         compression-level: 0
-        retention-days: 7
+        retention-days: 14
+        # Re-running a job in the same run must not fail on the artifact
+        # its previous attempt already uploaded (v4 artifacts are immutable).
+        overwrite: true
+        if-no-files-found: error
