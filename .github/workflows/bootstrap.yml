@@ -4,10 +4,26 @@ name: Bootstrap Rattle (staged)
 # has 4 cores / 16 GiB and a 6h per-job limit, so each bootstrap stage is
 # its own job and rattle/build travels between jobs as an artifact.
 # Manual trigger only: this burns many runner-hours per run.
+#
+# Resume: re-running failed jobs reuses the ORIGINAL commit, so a fix
+# committed after a failure does NOT apply to a re-run. Instead start a
+# new run with start_stage = the failed stage and resume_run_id = the
+# failed run's id; that stage downloads the previous stage's artifact
+# from the old run (artifacts are kept 14 days). start_stage 6 packages
+# from a previous run's stage-5 artifact without rebuilding anything.
 
 on:
   workflow_dispatch:
     inputs:
+      start_stage:
+        description: "First stage to run (0-5, or 6 = package only)"
+        type: choice
+        options: ["0", "1", "2", "3", "4", "5", "6"]
+        default: "0"
+      resume_run_id:
+        description: "Run id to take the previous stage artifact from (required if start_stage > 0)"
+        type: string
+        default: ""
       publish_release:
         description: "Publish a GitHub release with the built compiler"
         type: boolean
@@ -19,94 +35,183 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  validate:
+    name: Validate inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check resume inputs
+        env:
+          START_STAGE: ${{ inputs.start_stage }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+        run: |
+          if [ "$START_STAGE" != "0" ] && [ -z "$RESUME_RUN_ID" ]; then
+            echo "::error::start_stage=$START_STAGE needs resume_run_id (the run that produced build-stage-$((START_STAGE - 1)))"
+            exit 1
+          fi
+          case "$RESUME_RUN_ID" in
+            ''|*[!0-9]*) [ -z "$RESUME_RUN_ID" ] || { echo "::error::resume_run_id must be numeric"; exit 1; } ;;
+          esac
+          echo "start_stage=$START_STAGE resume_run_id=${RESUME_RUN_ID:-none}"
+
   stage0:
     name: Stage 0 (antt)
+    needs: validate
+    if: fromJSON(inputs.start_stage) <= 0
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: ./.github/actions/stage
         with: { stage: "0" }
 
   stage1:
     name: Stage 1 (slow compiler via antt)
-    needs: stage0
+    needs: [validate, stage0]
+    if: >-
+      always() && needs.validate.result == 'success'
+      && fromJSON(inputs.start_stage) <= 1
+      && (needs.stage0.result == 'success' || needs.stage0.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: ./.github/actions/stage
-        with: { stage: "1", prev: "0" }
+        with:
+          stage: "1"
+          prev: "0"
+          resume_run_id: ${{ inputs.start_stage == '1' && inputs.resume_run_id || '' }}
+          token: ${{ github.token }}
 
   stage2:
     name: Stage 2 (whole compiler)
-    needs: stage1
+    needs: [validate, stage1]
+    if: >-
+      always() && needs.validate.result == 'success'
+      && fromJSON(inputs.start_stage) <= 2
+      && (needs.stage1.result == 'success' || needs.stage1.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: ./.github/actions/stage
-        with: { stage: "2", prev: "1" }
+        with:
+          stage: "2"
+          prev: "1"
+          resume_run_id: ${{ inputs.start_stage == '2' && inputs.resume_run_id || '' }}
+          token: ${{ github.token }}
 
   stage3:
     name: Stage 3 (dev self-host)
-    needs: stage2
+    needs: [validate, stage2]
+    if: >-
+      always() && needs.validate.result == 'success'
+      && fromJSON(inputs.start_stage) <= 3
+      && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: ./.github/actions/stage
-        with: { stage: "3", prev: "2" }
+        with:
+          stage: "3"
+          prev: "2"
+          resume_run_id: ${{ inputs.start_stage == '3' && inputs.resume_run_id || '' }}
+          token: ${{ github.token }}
 
   stage4:
     name: Stage 4 (O3)
-    needs: stage3
+    needs: [validate, stage3]
+    if: >-
+      always() && needs.validate.result == 'success'
+      && fromJSON(inputs.start_stage) <= 4
+      && (needs.stage3.result == 'success' || needs.stage3.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: ./.github/actions/stage
-        with: { stage: "4", prev: "3" }
+        with:
+          stage: "4"
+          prev: "3"
+          resume_run_id: ${{ inputs.start_stage == '4' && inputs.resume_run_id || '' }}
+          token: ${{ github.token }}
 
   stage5:
     name: Stage 5 (O3, byte-equal check)
-    needs: stage4
+    needs: [validate, stage4]
+    if: >-
+      always() && needs.validate.result == 'success'
+      && fromJSON(inputs.start_stage) <= 5
+      && (needs.stage4.result == 'success' || needs.stage4.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: ./.github/actions/stage
-        with: { stage: "5", prev: "4" }
+        with:
+          stage: "5"
+          prev: "4"
+          resume_run_id: ${{ inputs.start_stage == '5' && inputs.resume_run_id || '' }}
+          token: ${{ github.token }}
 
   package:
     name: Package compiler
-    needs: stage5
+    needs: [validate, stage5]
+    if: >-
+      always() && needs.validate.result == 'success'
+      && (needs.stage5.result == 'success'
+          || (needs.stage5.result == 'skipped' && inputs.start_stage == '6'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
 
-      - uses: actions/download-artifact@v4
+      - name: Download stage-5 build tree (this run)
+        if: inputs.start_stage != '6'
+        uses: actions/download-artifact@v4
         with:
           name: build-stage-5
           path: /tmp/prev
+
+      - name: Download stage-5 build tree (resume run)
+        if: inputs.start_stage == '6'
+        uses: actions/download-artifact@v4
+        with:
+          name: build-stage-5
+          path: /tmp/prev
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Assemble tarball
         run: |
           mkdir -p pkg/rattle/bin /tmp/unpack
           tar --zstd -xf /tmp/prev/build.tar.zst -C /tmp/unpack build/rattle
           cp /tmp/unpack/build/rattle pkg/rattle/bin/rattle
+          chmod +x pkg/rattle/bin/rattle
           cp -r rattle/library pkg/rattle/library
           cp LICENSE NOTICE README.md pkg/rattle/
           echo "${GITHUB_SHA}" > pkg/rattle/COMMIT
-          (cd pkg && sha256sum rattle/bin/rattle > rattle/SHA256SUMS)
+          (cd pkg/rattle && sha256sum bin/rattle > SHA256SUMS)
           tar --zstd -cf rattle-linux-x86_64.tar.zst -C pkg rattle
           ls -lh rattle-linux-x86_64.tar.zst
-          pkg/rattle/bin/rattle --help || true
+          file pkg/rattle/bin/rattle
+          test -x pkg/rattle/bin/rattle
+          timeout 10 pkg/rattle/bin/rattle --help || echo "note: --help exited $?"
+          (cd pkg/rattle && sha256sum --check SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -114,13 +219,20 @@ jobs:
           path: rattle-linux-x86_64.tar.zst
           compression-level: 0
           retention-days: 30
+          overwrite: true
+          if-no-files-found: error
 
       - name: Publish release
         if: inputs.publish_release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           tag="bootstrap-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          gh release create "$tag" rattle-linux-x86_64.tar.zst \
-            --title "Rattle bootstrap $tag" \
-            --notes "Built by staged bootstrap workflow from $GITHUB_SHA. Research preview, not security audited."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" rattle-linux-x86_64.tar.zst --clobber
+          else
+            gh release create "$tag" rattle-linux-x86_64.tar.zst \
+              --title "Rattle bootstrap $tag" \
+              --notes "Built by staged bootstrap workflow from $GITHUB_SHA. Research preview, not security audited."
+          fi
