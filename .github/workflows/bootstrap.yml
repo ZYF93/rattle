@@ -1,0 +1,126 @@
+name: Bootstrap Rattle (staged)
+
+# Upstream bootstrap takes 4-6h on 12 cores / 32 GiB. A public-repo runner
+# has 4 cores / 16 GiB and a 6h per-job limit, so each bootstrap stage is
+# its own job and rattle/build travels between jobs as an artifact.
+# Manual trigger only: this burns many runner-hours per run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish a GitHub release with the built compiler"
+        type: boolean
+        default: false
+
+concurrency:
+  group: bootstrap
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  stage0:
+    name: Stage 0 (antt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stage
+        with: { stage: "0" }
+
+  stage1:
+    name: Stage 1 (slow compiler via antt)
+    needs: stage0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stage
+        with: { stage: "1", prev: "0" }
+
+  stage2:
+    name: Stage 2 (whole compiler)
+    needs: stage1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stage
+        with: { stage: "2", prev: "1" }
+
+  stage3:
+    name: Stage 3 (dev self-host)
+    needs: stage2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stage
+        with: { stage: "3", prev: "2" }
+
+  stage4:
+    name: Stage 4 (O3)
+    needs: stage3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stage
+        with: { stage: "4", prev: "3" }
+
+  stage5:
+    name: Stage 5 (O3, byte-equal check)
+    needs: stage4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stage
+        with: { stage: "5", prev: "4" }
+
+  package:
+    name: Package compiler
+    needs: stage5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-stage-5
+          path: /tmp/prev
+
+      - name: Assemble tarball
+        run: |
+          mkdir -p pkg/rattle/bin /tmp/unpack
+          tar --zstd -xf /tmp/prev/build.tar.zst -C /tmp/unpack build/rattle
+          cp /tmp/unpack/build/rattle pkg/rattle/bin/rattle
+          cp -r rattle/library pkg/rattle/library
+          cp LICENSE NOTICE README.md pkg/rattle/
+          echo "${GITHUB_SHA}" > pkg/rattle/COMMIT
+          (cd pkg && sha256sum rattle/bin/rattle > rattle/SHA256SUMS)
+          tar --zstd -cf rattle-linux-x86_64.tar.zst -C pkg rattle
+          ls -lh rattle-linux-x86_64.tar.zst
+          pkg/rattle/bin/rattle --help || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rattle-linux-x86_64
+          path: rattle-linux-x86_64.tar.zst
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publish release
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="bootstrap-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          gh release create "$tag" rattle-linux-x86_64.tar.zst \
+            --title "Rattle bootstrap $tag" \
+            --notes "Built by staged bootstrap workflow from $GITHUB_SHA. Research preview, not security audited."
