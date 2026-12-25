@@ -40,10 +40,15 @@ case "$stage" in
     # build_image runs cargo --offline, assuming the registry cache from
     # stage 0's build_antt on the same machine. Each stage is a fresh
     # runner and the artifact carries only rattle/build, so fetch the
-    # locked dependencies (serde_json etc.) online first. No --target:
-    # build scripts and proc macros also need their host-platform crates.
+    # dependencies (serde_json etc.) online first. No --target: build
+    # scripts and proc macros also need their host-platform crates.
+    # No --locked either: lay_out_image generates the image workspace
+    # manifests without an up-to-date Cargo.lock, so --locked refuses
+    # ("cannot update the lock file ... because --locked was passed").
+    # Plain fetch generates/updates the lock and fills the registry
+    # cache that build_image's offline cargo then resolves from.
     lay_out_image
-    env -C ../antt cargo fetch --locked \
+    env -C ../antt cargo fetch \
       --manifest-path "$PWD/$workspace/Cargo.toml"
     build_image
     link build/stage1/bootstrap build/stage2 rattle --image "$image"
