@@ -11,6 +11,12 @@ name: Bootstrap Rattle (staged)
 # failed run's id; that stage downloads the previous stage's artifact
 # from the old run (artifacts are kept 14 days). start_stage 6 packages
 # from a previous run's stage-5 artifact without rebuilding anything.
+#
+# A stage whose predecessor was skipped runs ONLY if it is the resume
+# entry point (start_stage == that stage): a plain 'skipped' also
+# happens when an earlier stage failed, and treating that as eligible
+# let stage 4 run (and fail downloading build-stage-3) after stage 2
+# had failed and stage 3 was skipped.
 
 on:
   workflow_dispatch:
@@ -75,7 +81,8 @@ jobs:
     if: >-
       always() && needs.validate.result == 'success'
       && fromJSON(inputs.start_stage) <= 1
-      && (needs.stage0.result == 'success' || needs.stage0.result == 'skipped')
+      && (needs.stage0.result == 'success'
+        || (needs.stage0.result == 'skipped' && inputs.start_stage == '1'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -94,7 +101,8 @@ jobs:
     if: >-
       always() && needs.validate.result == 'success'
       && fromJSON(inputs.start_stage) <= 2
-      && (needs.stage1.result == 'success' || needs.stage1.result == 'skipped')
+      && (needs.stage1.result == 'success'
+        || (needs.stage1.result == 'skipped' && inputs.start_stage == '2'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -113,7 +121,8 @@ jobs:
     if: >-
       always() && needs.validate.result == 'success'
       && fromJSON(inputs.start_stage) <= 3
-      && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')
+      && (needs.stage2.result == 'success'
+        || (needs.stage2.result == 'skipped' && inputs.start_stage == '3'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -132,7 +141,8 @@ jobs:
     if: >-
       always() && needs.validate.result == 'success'
       && fromJSON(inputs.start_stage) <= 4
-      && (needs.stage3.result == 'success' || needs.stage3.result == 'skipped')
+      && (needs.stage3.result == 'success'
+        || (needs.stage3.result == 'skipped' && inputs.start_stage == '4'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -151,7 +161,8 @@ jobs:
     if: >-
       always() && needs.validate.result == 'success'
       && fromJSON(inputs.start_stage) <= 5
-      && (needs.stage4.result == 'success' || needs.stage4.result == 'skipped')
+      && (needs.stage4.result == 'success'
+        || (needs.stage4.result == 'skipped' && inputs.start_stage == '5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
