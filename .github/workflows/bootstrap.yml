@@ -214,9 +214,78 @@ jobs:
           cp /tmp/unpack/build/rattle pkg/rattle/bin/rattle
           chmod +x pkg/rattle/bin/rattle
           cp -r rattle/library pkg/rattle/library
+          # Proof pipeline inputs: the program logic (rattle/logic), the
+          # antt libraries it imports (rattle/antt lib/port are symlinks
+          # into ../../antt, hence -L to dereference), and the bazel
+          # rules/scripts that define how hashes are computed.
+          cp -rL rattle/logic pkg/rattle/logic
+          mkdir -p pkg/rattle/antt
+          cp -rL rattle/antt/lib pkg/rattle/antt/lib
+          cp -rL rattle/antt/port pkg/rattle/antt/port
+          cp -r rattle/bazel pkg/rattle/bazel
+          # logic-hashes in linux_logic order (rattle/bazel/BUILD.bazel:
+          # compiler_logic + stated_logic + logic + linux_logic), hashed
+          # with upstream hash_library.sh over each library's src/**/*.antt
+          # sorted, exactly as bazel/logic.bzl does. Keep this list in
+          # sync with BUILD.bazel; a missing folder fails the package.
+          : > pkg/rattle/logic-hashes
+          : > pkg/rattle/logic-libraries.txt
+          while read -r name folder; do
+            [ -n "$name" ] || continue
+            test -d "pkg/rattle/$folder" || { echo "::error::logic library folder missing: $folder"; exit 1; }
+            mapfile -t files < <(cd "pkg/rattle/$folder" && find . -name '*.antt' -printf '%P\n' | LC_ALL=C sort)
+            [ "${#files[@]}" -gt 0 ] || { echo "::error::no .antt files in $folder"; exit 1; }
+            bash rattle/bazel/hash_library.sh "$name" "pkg/rattle/$folder" "${files[@]}" >> pkg/rattle/logic-hashes
+            echo "$name=$folder" >> pkg/rattle/logic-libraries.txt
+          done < <(cat <<'LOGIC_LIBRARIES'
+          std antt/lib/src
+          native antt/lib/native/src
+          collections antt/port/collections/src
+          seplogic antt/port/seplogic/src
+          RattleIntegers logic/semantics/integers/src
+          RattleTrees logic/semantics/trees/src
+          RattleIeee logic/semantics/ieee/src
+          RattleLanguage logic/semantics/language/src
+          RattleTypeCheck logic/guarantees/typecheck/src
+          RattleMemory logic/semantics/memory/src
+          RattleDenotation logic/semantics/denotation/src
+          RattleMachine logic/semantics/machine/src
+          RattleGuarantees logic/guarantees/src
+          RattleLinuxInputs logic/linux/inputs/src
+          RattleAssembly logic/assembly/src
+          RattleRoutines logic/routines/src
+          RattleCallTable logic/linux/table/src
+          RattleLinux logic/linux/calls/src
+          RattleAssertions logic/assertions/src
+          RattleTriples logic/triples/src
+          RattleOwnership logic/ownership/src
+          RattleSpecs logic/specs/src
+          RattleLinuxSignatures logic/linux/signatures/src
+          RattleDescriptions logic/descriptions/src
+          RattleGenerated logic/generated/src
+          RattleSep logic/sep/src
+          RattleTypes logic/types/src
+          RattleContracts logic/contracts/src
+          RattleStatements logic/statements/src
+          RattleCoroutines logic/coroutines/src
+          RattleTyping logic/typing/src
+          RattleFutures logic/futures/src
+          RattleGlue logic/glue/src
+          reals antt/lib/reals/src
+          RattleFloats logic/floats/src
+          RattleForeign logic/foreign/src
+          RattleSwapping logic/swapping/src
+          text antt/lib/native-text/src
+          RattleChecker logic/checker/src
+          RattleLinuxDescriptors logic/linux/descriptors/src
+          RattleReordering logic/reordering/src
+          RattleLinuxHost logic/linux/host/src
+          LOGIC_LIBRARIES
+          )
+          wc -l pkg/rattle/logic-hashes pkg/rattle/logic-libraries.txt
           cp LICENSE NOTICE README.md pkg/rattle/
           echo "${GITHUB_SHA}" > pkg/rattle/COMMIT
-          (cd pkg/rattle && sha256sum bin/rattle > SHA256SUMS)
+          (cd pkg/rattle && sha256sum bin/rattle logic-hashes logic-libraries.txt > SHA256SUMS)
           tar --zstd -cf rattle-linux-x86_64.tar.zst -C pkg rattle
           ls -lh rattle-linux-x86_64.tar.zst
           file pkg/rattle/bin/rattle
