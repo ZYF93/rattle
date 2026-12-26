@@ -53,15 +53,29 @@ jobs:
         env:
           START_STAGE: ${{ inputs.start_stage }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ "$START_STAGE" != "0" ] && [ -z "$RESUME_RUN_ID" ]; then
             echo "::error::start_stage=$START_STAGE needs resume_run_id (the run that produced build-stage-$((START_STAGE - 1)))"
             exit 1
           fi
           case "$RESUME_RUN_ID" in
-            ''|*[!0-9]*) [ -z "$RESUME_RUN_ID" ] || { echo "::error::resume_run_id must be numeric"; exit 1; } ;;
+            ''|*[!0-9]*) [ -z "$RESUME_RUN_ID" ] || { echo "::error::resume_run_id must be numeric (the number in the run URL /actions/runs/<id>, not a job id or release tag)"; exit 1; } ;;
           esac
           echo "start_stage=$START_STAGE resume_run_id=${RESUME_RUN_ID:-none}"
+          if [ "$START_STAGE" != "0" ] && [ -n "$RESUME_RUN_ID" ]; then
+            expected="build-stage-$((START_STAGE - 1))"
+            if ! names=$(gh api "repos/$GH_REPO/actions/runs/$RESUME_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name'); then
+              echo "::error::resume_run_id=$RESUME_RUN_ID not found in $GH_REPO (wrong id, or a run from another repo)"
+              exit 1
+            fi
+            echo "artifacts in run $RESUME_RUN_ID:"; echo "${names:-(none)}"
+            if ! printf '%s\n' "$names" | grep -qx "$expected"; then
+              echo "::error::$expected not in run $RESUME_RUN_ID. Use the run where stage $((START_STAGE - 1)) actually succeeded (across resumes that is only the last run), within the 14-day artifact retention."
+              exit 1
+            fi
+          fi
 
   stage0:
     name: Stage 0 (antt)
@@ -199,7 +213,7 @@ jobs:
           path: /tmp/prev
 
       - name: Download stage-5 build tree (resume run)
-        if: inputs.start_stage == '6'
+        if: inputs.start_stage == '6' && inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: build-stage-5
@@ -207,11 +221,21 @@ jobs:
           run-id: ${{ inputs.resume_run_id }}
           github-token: ${{ github.token }}
 
+
       - name: Assemble tarball
         run: |
           mkdir -p pkg/rattle/bin /tmp/unpack
           tar --zstd -xf /tmp/prev/build.tar.zst -C /tmp/unpack build/rattle
           cp /tmp/unpack/build/rattle pkg/rattle/bin/rattle
+          # RattleCallTable has no src/ in the repo: logic/linux/table is
+          # an alias to @call_table, generated from the x86 model into
+          # build/call-table/src during bootstrap (its antt-project.json
+          # points there). It only exists in the stage build tree, so a
+          # release-fallback repackage cannot produce the logic package.
+          if ! tar --zstd -xf /tmp/prev/build.tar.zst -C /tmp/unpack build/call-table/src 2>/dev/null; then
+            echo "::error::build/call-table/src missing from build tree; package with start_stage=6 and resume_run_id=<successful run> (release fallback has no call table)"
+            exit 1
+          fi
           chmod +x pkg/rattle/bin/rattle
           cp -r rattle/library pkg/rattle/library
           # Proof pipeline inputs: the program logic (rattle/logic), the
@@ -219,6 +243,8 @@ jobs:
           # into ../../antt, hence -L to dereference), and the bazel
           # rules/scripts that define how hashes are computed.
           cp -rL rattle/logic pkg/rattle/logic
+          mkdir -p pkg/rattle/logic/linux/table/src
+          cp -r /tmp/unpack/build/call-table/src/. pkg/rattle/logic/linux/table/src/
           mkdir -p pkg/rattle/antt
           cp -rL rattle/antt/lib pkg/rattle/antt/lib
           cp -rL rattle/antt/port pkg/rattle/antt/port
@@ -284,7 +310,7 @@ jobs:
           )
           wc -l pkg/rattle/logic-hashes pkg/rattle/logic-libraries.txt
           cp LICENSE NOTICE README.md pkg/rattle/
-          echo "${GITHUB_SHA}" > pkg/rattle/COMMIT
+          if [ -f /tmp/compiler-commit ]; then cp /tmp/compiler-commit pkg/rattle/COMMIT; else echo "${GITHUB_SHA}" > pkg/rattle/COMMIT; fi
           (cd pkg/rattle && sha256sum bin/rattle logic-hashes logic-libraries.txt > SHA256SUMS)
           tar --zstd -cf rattle-linux-x86_64.tar.zst -C pkg rattle
           ls -lh rattle-linux-x86_64.tar.zst
